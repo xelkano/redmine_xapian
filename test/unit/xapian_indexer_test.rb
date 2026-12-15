@@ -103,7 +103,7 @@ class XapianIndexerTest < Minitest::Test
     end
   end
 
-  def test_ods_is_extracted_into_the_temp_dir
+  def test_ods_is_not_extracted_into_the_working_dir
     skip 'unzip or zip not installed' unless UNZIP_BIN && ZIP_BIN
 
     @indexer.const_get(:FORMAT_HANDLERS)['ods'] = "#{UNZIP_BIN} -o"
@@ -159,6 +159,14 @@ class XapianIndexerTest < Minitest::Test
     assert_equal '', convert('broken.docx', broken, 'docx')
     pptx = zip_archive('pptx', { 'ppt/slides/slide1.xml' => '<a:t>one</a:t>' })
     assert_equal "<a:t>one</a:t>\n", convert('a.pptx', pptx, 'pptx')
+  end
+
+  def test_archive_with_unzip_warning_still_converts
+    skip 'unzip or zip not installed' unless UNZIP_BIN && ZIP_BIN
+
+    docx = zip_archive('prefixed', { 'word/document.xml' => '<w:p>docx body</w:p>' })
+    assert_equal "<w:p>docx body</w:p>\n", convert('prefixed.docx', "PREFIXED#{docx}", 'docx')
+    assert_equal '', convert('missing.docx', zip_archive('missing', { 'other.xml' => 'x' }), 'docx')
   end
 
   def test_type_without_handler_does_not_raise

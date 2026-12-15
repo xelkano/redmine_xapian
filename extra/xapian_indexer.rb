@@ -412,7 +412,7 @@ def convert_to_text(fpath, type, _tempdir)
     fouts.each do |fout|
       # Escape unzip's wildcards, the name must match the member literally
       out = IO.popen([*handler, '-p', fpath, fout.gsub(/[\\*?\[\]]/) { |c| "\\#{c}" }], err: File::NULL, &:read)
-      if Process.last_status.success?
+      if Process.last_status.exitstatus <= 1 # 1: warnings only, the member was read
         text += "#{out}\n"
       else
         my_log "Error: #{fout} not read from #{fpath}", true
