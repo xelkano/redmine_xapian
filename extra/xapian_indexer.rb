@@ -20,6 +20,7 @@
 # <https://www.gnu.org/licenses/>.
 
 require 'optparse'
+require 'shellwords'
 
 ########################################################################################################################
 # BEGIN Configuration parameters
@@ -82,7 +83,7 @@ CATDOC = '/usr/bin/catdoc'
 XLSTOCSV = '/usr/bin/xls2csv'
 CATPPT = '/usr/bin/catppt'
 UNZIP = '/usr/bin/unzip -o'
-UNRTF = '/usr/bin/unrtf -t text 2>/dev/null'
+UNRTF = '/usr/bin/unrtf -t text' # its stderr is discarded in convert_to_text
 
 ########################################################################################################################
 # END Configuration parameters
@@ -385,13 +386,14 @@ end
 
 def convert_to_text(fpath, type, tempdir)
   text = +''
-  return text unless File.exist?(FORMAT_HANDLERS[type].split.first)
+  handler = Shellwords.split(FORMAT_HANDLERS[type])
+  return text unless File.exist?(handler.first)
 
   case type
   when 'pdf'
-    text = `#{FORMAT_HANDLERS[type]} #{fpath} -`
+    text = IO.popen([*handler, fpath, '-'], &:read)
   when /(xlsx|docx|odt|pptx)/i
-    system "#{UNZIP} -d #{tempdir}/temp \"#{fpath}\" > /dev/null", out: '/dev/null'
+    system(*Shellwords.split(UNZIP), '-d', "#{tempdir}/temp", fpath, out: '/dev/null')
     case type
     when 'xlsx'
       fouts = ["#{tempdir}/temp/xl/sharedStrings.xml"]
@@ -407,11 +409,11 @@ def convert_to_text(fpath, type, tempdir)
         text += "#{File.read(fout)}\n"
       end
       FileUtils.rm_rf "#{tempdir}/temp"
-    rescue StabndardError => e
+    rescue StandardError => e
       my_log "Error: #{e.message} reading #{fouts.inspect}", true
     end
   else
-    text = `#{FORMAT_HANDLERS[type]} #{fpath}`
+    text = IO.popen([*handler, fpath], err: type == 'rtf' ? '/dev/null' : :err, &:read)
   end
   text
 end
@@ -459,7 +461,7 @@ def add_or_update_index(databasepath, indexconf, project, repository, identifier
     my_log "TEXT #{itext.path} generated", verbose
     my_log "Index command: #{SCRIPTINDEX} -s english #{databasepath} #{indexconf.path} #{itext.path}",
            verbose
-    system_or_raise "#{SCRIPTINDEX} -s english #{databasepath} #{indexconf.path} #{itext.path}", verbose
+    system_or_raise [SCRIPTINDEX, '-s', 'english', databasepath, indexconf.path, itext.path], verbose
     itext.unlink
     my_log 'New doc added to xapian database', verbose
   rescue StandardError => e
@@ -477,9 +479,9 @@ end
 
 def system_or_raise(command, verbose)
   if verbose
-    system command, exception: true
+    system(*command, exception: true)
   else
-    system command, out: '/dev/null', exception: true
+    system(*command, out: '/dev/null', exception: true)
   end
 end
 
@@ -516,11 +518,12 @@ begin
       filters = []
       filters << DOCX_FILTER if docx_filter
       filters.concat(OCR_FILTERS) if ocr
-      cmd = "#{OMINDEX} #{filters.join(' ')} -s #{lang} --db #{databasepath} #{filespath}  --url / --depth-limit=0"
-      cmd << ' -v' if verbose
-      cmd << ' --retry-failed' if retry_failed
-      cmd << " -m #{max_size}" if max_size.present?
-      my_log cmd, verbose
+      cmd = Shellwords.split("#{OMINDEX} #{filters.join(' ')}")
+      cmd.push '-s', lang, '--db', databasepath, filespath, '--url', '/', '--depth-limit=0'
+      cmd << '-v' if verbose
+      cmd << '--retry-failed' if retry_failed
+      cmd.push '-m', max_size if max_size.present?
+      my_log cmd.shelljoin, verbose
       system_or_raise cmd, verbose
     end
     my_log 'Redmine files indexed', verbose

@@ -1,0 +1,111 @@
+# frozen_string_literal: true
+
+# Redmine Xapian is a Redmine plugin to allow attachments searches by content.
+#
+# Xabier Elkano, Karel Pičman <karel.picman@kontron.com>
+#
+# This file is part of Redmine Xapian plugin.
+#
+# Redmine Xapian plugin is free software: you can redistribute it and/or modify it under the terms of the GNU General
+# Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
+# later version.
+#
+# Redmine Xapian plugin is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even
+# the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+# more details.
+#
+# You should have received a copy of the GNU General Public License along with Redmine Xapian plugin. If not, see
+# <https://www.gnu.org/licenses/>.
+
+# extra/xapian_indexer.rb is a script that loads Redmine and starts indexing as soon as it is required, so this test
+# does not load it. It takes the source of convert_to_text from the script and evaluates it in a module whose handler
+# constants point to a stub script. It needs no Redmine and runs on its own: ruby test/unit/xapian_indexer_test.rb
+
+require 'minitest/autorun'
+require 'shellwords'
+require 'fileutils'
+require 'tmpdir'
+
+# Indexer text conversion test
+class XapianIndexerTest < Minitest::Test
+  INDEXER = File.expand_path('../../extra/xapian_indexer.rb', __dir__)
+  UNZIP_BIN = ['/usr/bin/unzip', '/usr/local/bin/unzip'].find { |f| File.executable?(f) }
+  ZIP_BIN = ['/usr/bin/zip', '/usr/local/bin/zip'].find { |f| File.executable?(f) }
+
+  def setup
+    @dir = Dir.mktmpdir('xapian_indexer_test')
+    @stub = File.join(@dir, 'stub_handler')
+    File.write @stub, <<~SH
+      #!/bin/sh
+      # Prints the arguments it got, then the content of the file given after the options
+      echo "args: $*"
+      cat "$2"
+    SH
+    File.chmod 0o755, @stub
+    @indexer = Module.new
+    @indexer.const_set :FORMAT_HANDLERS, {
+      'pdf' => "#{@stub.shellescape} --opt",
+      'doc' => "#{@stub.shellescape} --opt",
+      'docx' => "#{UNZIP_BIN} -o"
+    }
+    @indexer.const_set :UNZIP, "#{UNZIP_BIN} -o"
+    src = File.read(INDEXER, encoding: 'UTF-8')
+    @indexer.module_eval "require 'shellwords'\n", INDEXER if src.include?('Shellwords')
+    %w[my_log convert_to_text].each do |name|
+      start = src.index(/^def #{name}\b/)
+      @indexer.module_eval src[start..][/\A.*?^end\n/m], INDEXER, src[0, start].count("\n") + 1
+    end
+    @indexer.send :module_function, :convert_to_text, :my_log
+  end
+
+  def teardown
+    FileUtils.rm_rf @dir
+  end
+
+  def convert(name, content, type)
+    fpath = File.join(@dir, name)
+    File.binwrite fpath, content
+    Dir.chdir(@dir) { @indexer.convert_to_text(fpath, type, @dir) }
+  end
+
+  def assert_nothing_ran
+    assert_empty Dir.glob(File.join(@dir, 'pwned*')), 'a file name was run as a shell command'
+  end
+
+  def test_pdf_name_with_shell_metacharacters_is_data
+    name = 'a;touch${IFS}pwned;.pdf'
+    text = convert(name, 'pdf body', 'pdf')
+    assert_nothing_ran
+    assert_equal "args: --opt #{@dir}/#{name} -\npdf body", text
+  end
+
+  def test_other_name_with_shell_metacharacters_is_data
+    name = 'b`touch pwned1`$(touch pwned2).doc'
+    text = convert(name, 'doc body', 'doc')
+    assert_nothing_ran
+    assert_equal "args: --opt #{@dir}/#{name}\ndoc body", text
+  end
+
+  def test_docx_name_with_shell_metacharacters_is_data
+    skip 'unzip or zip not installed' unless UNZIP_BIN && ZIP_BIN
+
+    src = File.join(@dir, 'src')
+    FileUtils.mkdir_p File.join(src, 'word')
+    File.write File.join(src, 'word', 'document.xml'), '<w:p>docx body</w:p>'
+    system ZIP_BIN, '-qr', File.join(@dir, 'doc.zip'), 'word', chdir: src, exception: true
+    [
+      'c"$(touch${IFS}pwned1)".docx',
+      'c`touch${IFS}pwned2`.docx',
+      'c;touch${IFS}pwned3;.docx'
+    ].each do |name|
+      text = convert(name, File.binread(File.join(@dir, 'doc.zip')), 'docx')
+      assert_nothing_ran
+      assert_equal "<w:p>docx body</w:p>\n", text
+    end
+  end
+
+  def test_plain_names_still_convert
+    assert_equal "args: --opt #{@dir}/report.pdf -\npdf body", convert('report.pdf', 'pdf body', 'pdf')
+    assert_equal "args: --opt #{@dir}/old.doc\ndoc body", convert('old.doc', 'doc body', 'doc')
+  end
+end
