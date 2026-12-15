@@ -392,16 +392,16 @@ def convert_to_text(fpath, type, tempdir)
   case type
   when 'pdf'
     text = IO.popen([*handler, fpath, '-'], &:read)
-  when /(xlsx|docx|odt|pptx)/i
+  when /(xlsx|docx|odt|ods|odp|pptx|ppsx)/i
     system(*Shellwords.split(UNZIP), '-d', "#{tempdir}/temp", fpath, out: '/dev/null')
     case type
     when 'xlsx'
       fouts = ["#{tempdir}/temp/xl/sharedStrings.xml"]
     when 'docx'
       fouts = ["#{tempdir}/temp/word/document.xml"]
-    when 'odt'
+    when 'odt', 'ods', 'odp'
       fouts = ["#{tempdir}/temp/content.xml"]
-    when 'pptx'
+    when 'pptx', 'ppsx'
       fouts = Dir["#{tempdir}/temp/ppt/slides/*.xml"]
     end
     begin
@@ -413,7 +413,7 @@ def convert_to_text(fpath, type, tempdir)
       my_log "Error: #{e.message} reading #{fouts.inspect}", true
     end
   else
-    text = IO.popen([*handler, fpath], err: type == 'rtf' ? '/dev/null' : :err, &:read)
+    text = IO.popen([*handler, fpath], err: type == 'rtf' ? File::NULL : :err, &:read)
   end
   text
 end

@@ -50,7 +50,6 @@ class XapianIndexerTest < Minitest::Test
     }
     @indexer.const_set :UNZIP, "#{UNZIP_BIN} -o"
     src = File.read(INDEXER, encoding: 'UTF-8')
-    @indexer.module_eval "require 'shellwords'\n", INDEXER if src.include?('Shellwords')
     %w[my_log convert_to_text].each do |name|
       start = src.index(/^def #{name}\b/)
       @indexer.module_eval src[start..][/\A.*?^end\n/m], INDEXER, src[0, start].count("\n") + 1
@@ -102,6 +101,20 @@ class XapianIndexerTest < Minitest::Test
       assert_nothing_ran
       assert_equal "<w:p>docx body</w:p>\n", text
     end
+  end
+
+  def test_ods_is_extracted_into_the_temp_dir
+    skip 'unzip or zip not installed' unless UNZIP_BIN && ZIP_BIN
+
+    @indexer.const_get(:FORMAT_HANDLERS)['ods'] = "#{UNZIP_BIN} -o"
+    src = File.join(@dir, 'src')
+    FileUtils.mkdir_p src
+    File.write File.join(src, 'content.xml'), '<text:p>ods body</text:p>'
+    File.write File.join(src, 'extra.rb'), 'not to be extracted here'
+    system ZIP_BIN, '-q', File.join(@dir, 'ods.zip'), 'content.xml', 'extra.rb', chdir: src, exception: true
+    text = convert('sheet.ods', File.binread(File.join(@dir, 'ods.zip')), 'ods')
+    assert_equal "<text:p>ods body</text:p>\n", text
+    refute_path_exists File.join(@dir, 'extra.rb'), 'archive extracted into the working directory'
   end
 
   def test_plain_names_still_convert
