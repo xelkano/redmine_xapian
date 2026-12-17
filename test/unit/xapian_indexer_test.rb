@@ -64,7 +64,7 @@ class XapianIndexerTest < Minitest::Test
   def convert(name, content, type)
     fpath = File.join(@dir, name)
     File.binwrite fpath, content
-    Dir.chdir(@dir) { @indexer.convert_to_text(fpath, type, @dir) }
+    Dir.chdir(@dir) { @indexer.convert_to_text(fpath, type) }
   end
 
   def assert_nothing_ran
@@ -103,7 +103,7 @@ class XapianIndexerTest < Minitest::Test
     end
   end
 
-  def test_ods_is_extracted_into_the_temp_dir
+  def test_ods_is_not_extracted_into_the_working_dir
     skip 'unzip or zip not installed' unless UNZIP_BIN && ZIP_BIN
 
     @indexer.const_get(:FORMAT_HANDLERS)['ods'] = "#{UNZIP_BIN} -o"
@@ -115,6 +115,75 @@ class XapianIndexerTest < Minitest::Test
     text = convert('sheet.ods', File.binread(File.join(@dir, 'ods.zip')), 'ods')
     assert_equal "<text:p>ods body</text:p>\n", text
     refute_path_exists File.join(@dir, 'extra.rb'), 'archive extracted into the working directory'
+  end
+
+  def zip_archive(name, files, symlinks = {})
+    src = File.join(@dir, "src_#{name}")
+    files.merge(symlinks).each_key { |path| FileUtils.mkdir_p File.dirname(File.join(src, path)) }
+    files.each { |path, content| File.write File.join(src, path), content }
+    symlinks.each { |path, target| File.symlink target, File.join(src, path) }
+    zip = File.join(@dir, "#{name}.zip")
+    system ZIP_BIN, '-q', '--symlinks', zip, *files.keys, *symlinks.keys, chdir: src, exception: true
+    File.binread zip
+  end
+
+  def test_symlinked_member_is_not_followed
+    skip 'unzip or zip not installed' unless UNZIP_BIN && ZIP_BIN
+
+    marker = File.join(@dir, 'marker.txt')
+    File.write marker, 'MARKER_OUTSIDE_THE_ARCHIVE'
+    text = convert('link.docx', zip_archive('link', { 'other.xml' => 'x' }, { 'word/document.xml' => marker }), 'docx')
+    assert_nil text.index('MARKER_OUTSIDE_THE_ARCHIVE'), 'a symbolic link in the archive was followed'
+  end
+
+  def test_archive_members_still_convert
+    skip 'unzip or zip not installed' unless UNZIP_BIN && ZIP_BIN
+
+    %w[odt pptx].each { |t| @indexer.const_get(:FORMAT_HANDLERS)[t] = "#{UNZIP_BIN} -o" }
+    docx = zip_archive('docx', { 'word/document.xml' => '<w:p>docx body</w:p>', 'word/styles.xml' => 'no' })
+    assert_equal "<w:p>docx body</w:p>\n", convert('a.docx', docx, 'docx')
+    odt = zip_archive('odt', { 'content.xml' => '<text:p>odt body</text:p>', 'styles.xml' => 'no' })
+    assert_equal "<text:p>odt body</text:p>\n", convert('a.odt', odt, 'odt')
+    pptx = zip_archive('pptx', { 'ppt/slides/slide2.xml' => '<a:t>two</a:t>',
+                                 'ppt/slides/slide1.xml' => '<a:t>one</a:t>',
+                                 'ppt/slides/s[1].xml' => '<a:t>three</a:t>', 'ppt/slides/s1.xml' => '<a:t>four</a:t>',
+                                 'ppt/slides/_rels/slide1.xml.rels' => 'no', 'ppt/presentation.xml' => 'no' })
+    assert_equal "<a:t>four</a:t>\n<a:t>three</a:t>\n<a:t>one</a:t>\n<a:t>two</a:t>\n", convert('a.pptx', pptx, 'pptx')
+  end
+
+  def test_broken_archive_leaves_nothing_for_the_next_file
+    skip 'unzip or zip not installed' unless UNZIP_BIN && ZIP_BIN
+
+    @indexer.const_get(:FORMAT_HANDLERS)['pptx'] = "#{UNZIP_BIN} -o"
+    broken = zip_archive('broken', { 'ppt/slides/slide9.xml' => '<a:t>stale</a:t>' })
+    assert_equal '', convert('broken.docx', broken, 'docx')
+    pptx = zip_archive('pptx', { 'ppt/slides/slide1.xml' => '<a:t>one</a:t>' })
+    assert_equal "<a:t>one</a:t>\n", convert('a.pptx', pptx, 'pptx')
+  end
+
+  def test_archive_with_unzip_warning_still_converts
+    skip 'unzip or zip not installed' unless UNZIP_BIN && ZIP_BIN
+
+    docx = zip_archive('prefixed', { 'word/document.xml' => '<w:p>docx body</w:p>' })
+    assert_equal "<w:p>docx body</w:p>\n", convert('prefixed.docx', "PREFIXED#{docx}", 'docx')
+    assert_equal '', convert('missing.docx', zip_archive('missing', { 'other.xml' => 'x' }), 'docx')
+  end
+
+  def test_type_without_handler_does_not_raise
+    assert_equal '', convert('slides.ppt', 'ppt body', 'ppt,pps')
+    assert_equal '', convert('x.unknown', 'body', nil)
+  end
+
+  def test_powerpoint_mime_type_has_a_handler
+    src = File.read(INDEXER, encoding: 'UTF-8')
+    mime = Module.new
+    mime.module_eval src[/^MIME_TYPES = \{.*?^\}\.freeze\n/m]
+    mime.module_eval src[/^FORMAT_HANDLERS = \{.*?^\}\.freeze\n/m].gsub(/=> [A-Z]+\b/, "=> 'handler'")
+    mime::MIME_TYPES.each_value do |type|
+      next if type == 'js'
+
+      assert mime::FORMAT_HANDLERS.key?(type), "no handler for #{type}"
+    end
   end
 
   def test_plain_names_still_convert

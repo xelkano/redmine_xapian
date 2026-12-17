@@ -106,7 +106,7 @@ MIME_TYPES = {
   'application/rtf' => 'rtf',
   'application/msword' => 'doc',
   'application/vnd.ms-excel' => 'xls',
-  'application/vnd.ms-powerpoint' => 'ppt,pps',
+  'application/vnd.ms-powerpoint' => 'ppt',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document' => 'docx',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' => 'xlsx',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation' => 'pptx',
@@ -384,8 +384,12 @@ def generate_uri(project, repository, identifier, path)
                                                only_path: true
 end
 
-def convert_to_text(fpath, type, tempdir)
+def convert_to_text(fpath, type)
   text = +''
+  unless FORMAT_HANDLERS[type]
+    my_log "No text conversion for type #{type.inspect}, #{fpath} skipped", true
+    return text
+  end
   handler = Shellwords.split(FORMAT_HANDLERS[type])
   return text unless File.exist?(handler.first)
 
@@ -393,24 +397,26 @@ def convert_to_text(fpath, type, tempdir)
   when 'pdf'
     text = IO.popen([*handler, fpath, '-'], &:read)
   when /(xlsx|docx|odt|ods|odp|pptx|ppsx)/i
-    system(*Shellwords.split(UNZIP), '-d', "#{tempdir}/temp", fpath, out: '/dev/null')
+    # Members are read with unzip -p, the archive is never extracted, so a symbolic link in it is not followed
     case type
     when 'xlsx'
-      fouts = ["#{tempdir}/temp/xl/sharedStrings.xml"]
+      fouts = ['xl/sharedStrings.xml']
     when 'docx'
-      fouts = ["#{tempdir}/temp/word/document.xml"]
+      fouts = ['word/document.xml']
     when 'odt', 'ods', 'odp'
-      fouts = ["#{tempdir}/temp/content.xml"]
+      fouts = ['content.xml']
     when 'pptx', 'ppsx'
-      fouts = Dir["#{tempdir}/temp/ppt/slides/*.xml"]
+      fouts = IO.popen([handler.first, '-Z1', fpath], err: File::NULL, &:read).lines(chomp: true)
+                .grep(%r{\Appt/slides/[^/]+\.xml\z}).sort
     end
-    begin
-      fouts.each do |fout|
-        text += "#{File.read(fout)}\n"
+    fouts.each do |fout|
+      # Escape unzip's wildcards, the name must match the member literally
+      out = IO.popen([*handler, '-p', fpath, fout.gsub(/[\\*?\[\]]/) { |c| "\\#{c}" }], err: File::NULL, &:read)
+      if Process.last_status.exitstatus <= 1 # 1: warnings only, the member was read
+        text += "#{out}\n"
+      else
+        my_log "Error: #{fout} not read from #{fpath}", true
       end
-      FileUtils.rm_rf "#{tempdir}/temp"
-    rescue StandardError => e
-      my_log "Error: #{e.message} reading #{fouts.inspect}", true
     end
   else
     text = IO.popen([*handler, fpath], err: type == 'rtf' ? File::NULL : :err, &:read)
@@ -432,7 +438,7 @@ def add_or_update_index(databasepath, indexconf, project, repository, identifier
     File.open("#{tempdir}/#{fname}", 'wb+') do |bs|
       bs.write bstr
     end
-    text = convert_to_text("#{tempdir}/#{fname}", type, tempdir) if File.exist?("#{tempdir}/#{fname}") && !bstr.nil?
+    text = convert_to_text("#{tempdir}/#{fname}", type) if File.exist?("#{tempdir}/#{fname}") && !bstr.nil?
     File.unlink "#{tempdir}/#{fname}"
   end
   my_log "generated uri: #{uri}", verbose
