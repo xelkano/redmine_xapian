@@ -384,7 +384,7 @@ def generate_uri(project, repository, identifier, path)
                                                only_path: true
 end
 
-def convert_to_text(fpath, type, _tempdir)
+def convert_to_text(fpath, type)
   text = +''
   unless FORMAT_HANDLERS[type]
     my_log "No text conversion for type #{type.inspect}, #{fpath} skipped", true
@@ -438,7 +438,7 @@ def add_or_update_index(databasepath, indexconf, project, repository, identifier
     File.open("#{tempdir}/#{fname}", 'wb+') do |bs|
       bs.write bstr
     end
-    text = convert_to_text("#{tempdir}/#{fname}", type, tempdir) if File.exist?("#{tempdir}/#{fname}") && !bstr.nil?
+    text = convert_to_text("#{tempdir}/#{fname}", type) if File.exist?("#{tempdir}/#{fname}") && !bstr.nil?
     File.unlink "#{tempdir}/#{fname}"
   end
   my_log "generated uri: #{uri}", verbose

@@ -64,7 +64,7 @@ class XapianIndexerTest < Minitest::Test
   def convert(name, content, type)
     fpath = File.join(@dir, name)
     File.binwrite fpath, content
-    Dir.chdir(@dir) { @indexer.convert_to_text(fpath, type, @dir) }
+    Dir.chdir(@dir) { @indexer.convert_to_text(fpath, type) }
   end
 
   def assert_nothing_ran
