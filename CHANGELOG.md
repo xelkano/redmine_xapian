@@ -1,8 +1,13 @@
 Changelog for Redmine Xapian
 ============================
 
-4.1.3 *????-??-??*
+4.1.3 *2026-12-22*
 ------------------
+
+    Indexing enhancement
+
+* New: #158 - Run repository indexer commands without a shell
+* New: #159 - Fix indexer archive members (Follow-up to #158)
 
 4.1.2 *2026-11-27*
 ------------------
